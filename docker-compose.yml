@@ -1,0 +1,96 @@
+# Kumo Engine + .NET + PostgreSQL demo.
+#
+# Data flow:
+#   postgres  ->  seeded with dummy "users" + "orders" (see postgres/init.sql)
+#   kumo      ->  Python service: reads Postgres -> exports CSV -> trains a
+#                 temporal GNN with Kumo Engine -> writes predictions back
+#                 to the `predictions` table in Postgres
+#   app       ->  .NET 11 console app: connects to Postgres, waits for the
+#                 predictions, and prints a human-readable report
+#   web       ->  .NET 11 web app: dashboard at http://localhost:8080 that reads
+#                 the same predictions and renders them in the browser
+#
+# Run the whole pipeline (builds images on first run):
+#   docker compose up --build
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: kumo
+      POSTGRES_PASSWORD: kumo        # demo-only credentials
+      POSTGRES_DB: kumo_example
+    ports:
+      - "5432:5432"                  # optional; remove if you don't need host access
+    volumes:
+      # Postgres 18+ stores data in a versioned subdirectory, so mount the
+      # parent dir (not /var/lib/postgresql/data like the older images).
+      - pg_data:/var/lib/postgresql
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kumo -d kumo_example"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # ---------------------------------------------------------------------------
+  # Kumo Engine: a one-shot Python service. It exits 0 on success, 1 on error.
+  # ---------------------------------------------------------------------------
+  kumo:
+    build: ./kumo
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: kumo
+      PGPASSWORD: kumo
+      PGDATABASE: kumo_example
+      PREDICT_WINDOW_DAYS: "30"      # "orders in the next N days"
+      ACCELERATOR: "cpu"             # switch to "gpu" if you mount a GPU
+    volumes:
+      - kumo_data:/data              # inspect exported CSVs here if needed
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # .NET consumer: runs only after Kumo has written predictions.
+  # ---------------------------------------------------------------------------
+  app:
+    build: ./app
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: kumo
+      PGPASSWORD: kumo
+      PGDATABASE: kumo_example
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kumo:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # .NET web dashboard: long-running; open http://localhost:8080 in a browser.
+  # ---------------------------------------------------------------------------
+  web:
+    build: ./web
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: kumo
+      PGPASSWORD: kumo
+      PGDATABASE: kumo_example
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kumo:
+        condition: service_completed_successfully
+    restart: "no"
+
+volumes:
+  pg_data:
+  kumo_data:

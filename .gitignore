@@ -1,0 +1,22 @@
+# .NET
+bin/
+obj/
+publish/
+*.user
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Kumo scratch / exported data
+data/
+scratch/
+kumo-data/
+
+# OS / IDE
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
