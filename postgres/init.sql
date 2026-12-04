@@ -82,6 +82,19 @@ CREATE TABLE predictions (
     created_at      TIMESTAMP NOT NULL DEFAULT now()
 );
 
+-- Kumo Engine vs classic-ML comparison, written by kumo/main.py.
+CREATE TABLE benchmarks (
+    method          TEXT PRIMARY KEY,
+    lines_of_code   INTEGER NOT NULL,
+    prep_time_s     DOUBLE PRECISION NOT NULL,
+    train_time_s    DOUBLE PRECISION NOT NULL,
+    predict_time_s  DOUBLE PRECISION NOT NULL,
+    auroc           DOUBLE PRECISION,
+    auprc           DOUBLE PRECISION,
+    note            TEXT NOT NULL,
+    updated_at      TIMESTAMP NOT NULL DEFAULT now()
+);
+
 CREATE INDEX idx_orders_user_time ON orders (user_id, order_time);
 CREATE INDEX idx_orders_time ON orders (order_time);
 

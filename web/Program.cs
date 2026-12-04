@@ -132,4 +132,37 @@ app.MapGet("/api/countries", async () =>
     return Results.Ok(rows);
 });
 
+app.MapGet("/api/benchmarks", async () =>
+{
+    await using var conn = new NpgsqlConnection(connString);
+    await conn.OpenAsync();
+
+    await using var cmd = new NpgsqlCommand(
+        """
+        SELECT method, lines_of_code, prep_time_s, train_time_s,
+               predict_time_s, auroc, auprc, note
+        FROM benchmarks
+        ORDER BY method
+        """, conn);
+
+    await using var r = await cmd.ExecuteReaderAsync();
+    List<object> rows = [];
+    while (await r.ReadAsync())
+    {
+        rows.Add(new
+        {
+            method = r.GetString(0),
+            linesOfCode = r.GetInt32(1),
+            prepTimeS = r.GetDouble(2),
+            trainTimeS = r.GetDouble(3),
+            predictTimeS = r.GetDouble(4),
+            auroc = r.IsDBNull(5) ? (double?)null : r.GetDouble(5),
+            auprc = r.IsDBNull(6) ? (double?)null : r.GetDouble(6),
+            note = r.GetString(7),
+        });
+    }
+
+    return Results.Ok(rows);
+});
+
 app.Run();

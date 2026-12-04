@@ -81,6 +81,15 @@
   .bar-row .lbl b { font-weight: 600; }
   .bar-track { height: 8px; background: #eef0f3; border-radius: 6px; overflow: hidden; }
   .bar-fill { height: 100%; background: linear-gradient(90deg, #76b900, #9bd52f); border-radius: 6px; }
+  .bar-fill.kumo { background: linear-gradient(90deg, #76b900, #9bd52f); }
+  .bar-fill.classic { background: linear-gradient(90deg, #3b82f6, #60a5fa); }
+
+  .bench h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 14px 0 8px; }
+  .bench h3:first-child { margin-top: 2px; }
+  .warn {
+    background: #fff7e6; border: 1px solid #f5deb3; color: #8a5a00;
+    padding: 10px 14px; border-radius: 10px; margin-top: 14px; font-size: 13px; line-height: 1.55;
+  }
 </style>
 </head>
 <body>
@@ -122,6 +131,12 @@
     <h2><span class="dot green"></span> Predicted "will order" by country</h2>
     <div id="countries"></div>
   </div>
+
+  <div class="panel" style="margin-top:16px">
+    <h2><span class="dot green"></span> Kumo Engine vs classic ML</h2>
+    <div class="bench" id="bench"></div>
+    <div id="bench-note"></div>
+  </div>
 </div>
 
 <script>
@@ -130,20 +145,21 @@ let lastUpdated = null;
 function pct(x) { return (x * 100).toFixed(0) + "%"; }
 
 async function load() {
-  const [summary, top, bottom, countries] = await Promise.all([
+  const [summary, top, bottom, countries, bench] = await Promise.all([
     fetch("/api/summary").then(r => r.json()),
     fetch("/api/predictions?limit=20&sort=desc").then(r => r.json()),
     fetch("/api/predictions?limit=20&sort=asc").then(r => r.json()),
     fetch("/api/countries").then(r => r.json()),
+    fetch("/api/benchmarks").then(r => r.json()).catch(() => []),
   ]);
 
-  render(summary, top, bottom, countries);
+  render(summary, top, bottom, countries, bench);
   lastUpdated = new Date();
   document.getElementById("status").textContent =
     "Updated " + lastUpdated.toLocaleTimeString();
 }
 
-function render(summary, top, bottom, countries) {
+function render(summary, top, bottom, countries, bench) {
   document.getElementById("banner").innerHTML =
     summary.predictions === 0
       ? '<div class="banner">No predictions yet, the <code>kumo</code> service may still be training. This page refreshes automatically.</div>'
@@ -161,6 +177,7 @@ function render(summary, top, bottom, countries) {
   document.getElementById("top").innerHTML = rowsHTML(top);
   document.getElementById("bottom").innerHTML = rowsHTML(bottom);
   document.getElementById("countries").innerHTML = countriesHTML(countries);
+  renderBench(bench);
 }
 
 function card(k, v) {
@@ -191,6 +208,91 @@ function countriesHTML(countries) {
       </div>
       <div class="bar-track"><div class="bar-fill" style="width:${(c.predictedTrue / max * 100).toFixed(1)}%"></div></div>
     </div>`).join("");
+}
+
+function fmtTime(s) {
+  if (s == null) return "—";
+  if (s < 0.001) return (s * 1e6).toFixed(0) + " µs";
+  if (s < 1) return (s * 1000).toFixed(1) + " ms";
+  return s.toFixed(1) + " s";
+}
+
+function barChart(rows, key, fmt, log) {
+  const vals = rows.map(r => r[key]).filter(v => v != null && isFinite(v));
+  if (!vals.length) return '<div style="color:var(--muted)">No data.</div>';
+  let lo, hi;
+  if (log) {
+    const logs = vals.map(v => Math.log10(Math.max(v, 1e-9)));
+    lo = Math.min(...logs); hi = Math.max(...logs);
+    if (hi <= lo) hi = lo + 1;
+  } else {
+    lo = 0; hi = Math.max(...vals);
+    if (hi <= 0) hi = 1;
+  }
+  return rows.map(r => {
+    const v = r[key];
+    let p = 0;
+    if (v != null && isFinite(v)) {
+      p = log ? (Math.log10(Math.max(v, 1e-9)) - lo) / (hi - lo) * 100 : v / hi * 100;
+    }
+    let w = Math.max(0, Math.min(100, p));
+    if (v != null && isFinite(v) && v > 0) w = Math.max(w, 4);   // keep tiny values visible
+    return `<div class="bar-row">
+      <div class="lbl"><span><b>${r.method}</b></span><span style="color:var(--muted)">${fmt(v)}</span></div>
+      <div class="bar-track"><div class="bar-fill ${r.method}" style="width:${w.toFixed(1)}%"></div></div>
+    </div>`;
+  }).join("");
+}
+
+function benchTable(rows) {
+  const head = '<tr><th>Method</th><th class="num">LOC</th><th class="num">Prep</th>' +
+    '<th class="num">Train</th><th class="num">Predict</th>' +
+    '<th class="num">AUROC</th><th class="num">AUPRC</th></tr>';
+  const body = rows.map(r => `
+    <tr>
+      <td><b>${r.method}</b><div style="color:var(--muted);font-size:12px">${r.note}</div></td>
+      <td class="num">${r.linesOfCode}</td>
+      <td class="num">${fmtTime(r.prepTimeS)}</td>
+      <td class="num">${fmtTime(r.trainTimeS)}</td>
+      <td class="num">${fmtTime(r.predictTimeS)}</td>
+      <td class="num">${r.auroc == null ? "—" : r.auroc.toFixed(3)}</td>
+      <td class="num">${r.auprc == null ? "—" : r.auprc.toFixed(3)}</td>
+    </tr>`).join("");
+  return `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+function benchNote(kumo, classic) {
+  if (!kumo || !classic) return "";
+  return `<div class="warn">
+    <b>Honest caveat:</b> on this tiny 1,000-user dataset the classic model trains in
+    milliseconds and is faster wall-clock, Kumo's speed advantage only shows at scale
+    (larger-than-memory graphs, ~40× faster sampling than SQL feature marts). Where Kumo wins
+    here is <b>code</b>: ~${kumo.linesOfCode} lines with <i>no</i> feature engineering, vs
+    ~${classic.linesOfCode} lines to hand-build the same point-in-time features. Kumo also
+    guarantees point-in-time correctness for free.
+  </div>`;
+}
+
+function renderBench(rows) {
+  const el = document.getElementById("bench");
+  const noteEl = document.getElementById("bench-note");
+  if (!rows.length) {
+    el.innerHTML = '<div style="color:var(--muted)">No benchmark data yet, run <code>docker compose up --build</code> (the kumo service records it).</div>';
+    noteEl.innerHTML = "";
+    return;
+  }
+  const by = Object.fromEntries(rows.map(r => [r.method, r]));
+  el.innerHTML = `
+    <h3>Lines of code</h3>
+    ${barChart(rows, "linesOfCode", v => v.toLocaleString(), false)}
+    <h3>Train time (log scale)</h3>
+    ${barChart(rows, "trainTimeS", fmtTime, true)}
+    <h3>Test AUROC</h3>
+    ${barChart(rows, "auroc", v => v == null ? "—" : v.toFixed(3), false)}
+    <h3>Raw numbers</h3>
+    ${benchTable(rows)}
+  `;
+  noteEl.innerHTML = benchNote(by["kumo"], by["classic"]);
 }
 
 document.getElementById("refresh").addEventListener("click", load);

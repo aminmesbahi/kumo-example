@@ -70,7 +70,8 @@ this example self-contained.
 ├── kumo/                   # Python service that runs Kumo Engine
 │   ├── Dockerfile
 │   ├── requirements.txt    # kumo-engine==1.2.0, psycopg, pandas
-│   └── main.py             # export → train → predict → write back
+│   ├── main.py             # Kumo pipeline + benchmark writer
+│   └── classic_ml.py       # classic scikit-learn baseline (for comparison)
 ├── app/                    # .NET 11 console consumer
 │   ├── Dockerfile
 │   ├── KumoExample.csproj
@@ -158,6 +159,34 @@ The underlying API is read-only:
 | `GET /api/summary` | row counts + prediction anchor |
 | `GET /api/predictions?limit=20&sort=desc` | ranked predictions (`asc` = churn risk) |
 | `GET /api/countries` | per-country predicted-order breakdown |
+| `GET /api/benchmarks` | Kumo vs classic-ML comparison (LOC, timing, AUC) |
+
+## Kumo vs classic ML
+
+The `kumo` service also trains a classic scikit-learn baseline on the same data
+so you can compare the two approaches directly in the dashboard. Both answer the
+same question, *"will the user order in the next 30 days?"*:
+
+- **Kumo Engine**, you describe the graph + one predictive query, and it derives
+  the features, the point-in-time correctness, and the sampling for you (~10 lines).
+- **Classic ML** (`kumo/classic_ml.py`), hand-built rolling features (orders in the
+  last 7/30/90/365 days, spend, recency) plus a `GradientBoostingClassifier`
+  (~100 lines).
+
+Both write their results to the `benchmarks` table; the dashboard charts them:
+
+| Metric | What it shows |
+| --- | --- |
+| Lines of code | Kumo is ~10× less code, no hand-written feature engineering. |
+| Prep / train / predict time | Wall-clock per phase. |
+| Test AUROC / AUPRC | Held-out accuracy of each model. |
+
+> **Honest reading:** on this 1,000-user toy dataset the classic model is
+> *faster* wall-clock (ms vs tens of seconds) and can edge out the GNN on AUC —
+> GNNs want data. Kumo's real advantages, **less code**, **automatic
+> point-in-time correctness**, and **speed at scale** (larger-than-memory
+> graphs, ~40× faster sampling), can't fully show on toy data, but the code
+> saving already does.
 
 ## Query Postgres directly
 

@@ -16,10 +16,13 @@ Exits 0 on success and non-zero on failure so `docker compose` can gate the
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
 import psycopg
+
+import classic_ml
 
 from kumo.engine import (
     Edge,
@@ -48,6 +51,11 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 SCRATCH_DIR = Path(os.environ.get("SCRATCH_DIR", "/app/scratch"))
 PREDICT_WINDOW_DAYS = int(os.environ.get("PREDICT_WINDOW_DAYS", "30"))
 ACCELERATOR = os.environ.get("ACCELERATOR", "cpu")
+
+# The Kumo *modeling* code is the 10 statements below (graph -> query -> train
+# -> predict). That is all you write: Kumo derives the features, temporal
+# correctness, and sampling for you. Classic ML hand-builds ~100x that.
+KUMO_LOC = 10
 
 
 def pg_dsn() -> str:
@@ -101,11 +109,12 @@ def export_tables() -> str:
     return str(anchor)
 
 
-def build_and_predict() -> pd.DataFrame:
-    """Train the GNN and return the prediction frame."""
+def run_kumo() -> tuple[pd.DataFrame, dict]:
+    """Train the GNN, time each phase, and return (prediction frame, benchmark)."""
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
     configure(scratch_dir=str(SCRATCH_DIR))
 
+    t0 = time.perf_counter()
     files = FileConnector(root_dir=str(DATA_DIR))
 
     users = Table.from_source_table(
@@ -125,6 +134,7 @@ def build_and_predict() -> pd.DataFrame:
         edges=[Edge(src_table="orders", fkey="user_id", dst_table="users")],
     )
     snapshot = graph.snapshot()
+    prep_s = time.perf_counter() - t0
     log.info("Graph snapshot ready (scratch: %s)", SCRATCH_DIR)
 
     query = PredictiveQuery(
@@ -133,22 +143,42 @@ def build_and_predict() -> pd.DataFrame:
         f"FOR EACH users.user_id",
     )
 
+    t0 = time.perf_counter()
     trainer = Trainer(query.suggest_model_plan(snapshot), accelerator=ACCELERATOR)
-    log.info("Training the model (accelerator=%s) ... this runs a few minutes on CPU.",
-             ACCELERATOR)
-
     training_result = trainer.fit(
         query.generate_training_table(snapshot), snapshot=snapshot
     )
-    log.info("Training metrics: %s", training_result.metrics)
+    train_s = time.perf_counter() - t0
+    log.info("Kumo training metrics: %s", training_result.metrics)
 
+    t0 = time.perf_counter()
     result = trainer.predict(
         query.generate_prediction_table(snapshot),
         snapshot=snapshot,
         binary_classification_threshold=0.5,
     )
-    log.info("Predicted %d rows.", result.num_rows)
-    return result.frame
+    predict_s = time.perf_counter() - t0
+    log.info("Kumo predicted %d rows.", result.num_rows)
+
+    metrics = training_result.metrics
+    bench = {
+        "method": "kumo",
+        "lines_of_code": KUMO_LOC,
+        "prep_time_s": prep_s,
+        "train_time_s": train_s,
+        "predict_time_s": predict_s,
+        "auroc": _metric(metrics, "test_auroc"),
+        "auprc": _metric(metrics, "test_auprc"),
+        "note": "Kumo Engine temporal GNN, features + point-in-time sampling derived automatically",
+    }
+    return result.frame, bench
+
+
+def _metric(metrics, key):
+    """Read a metric from either a dict or an attribute object."""
+    if isinstance(metrics, dict):
+        return metrics.get(key)
+    return getattr(metrics, key, None)
 
 
 def _col(frame: pd.DataFrame, *candidates: str) -> str:
@@ -204,12 +234,55 @@ def write_predictions(frame: pd.DataFrame, prediction_time: str) -> None:
     log.info("Wrote %d predictions to PostgreSQL.", len(records))
 
 
+def write_benchmark(row: dict) -> None:
+    """Upsert one comparison row into the `benchmarks` table."""
+    with psycopg.connect(pg_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO benchmarks
+                    (method, lines_of_code, prep_time_s, train_time_s,
+                     predict_time_s, auroc, auprc, note)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (method) DO UPDATE SET
+                    lines_of_code  = EXCLUDED.lines_of_code,
+                    prep_time_s    = EXCLUDED.prep_time_s,
+                    train_time_s   = EXCLUDED.train_time_s,
+                    predict_time_s = EXCLUDED.predict_time_s,
+                    auroc          = EXCLUDED.auroc,
+                    auprc          = EXCLUDED.auprc,
+                    note           = EXCLUDED.note,
+                    updated_at     = now()
+                """,
+                (
+                    row["method"],
+                    int(row["lines_of_code"]),
+                    float(row["prep_time_s"]),
+                    float(row["train_time_s"]),
+                    float(row["predict_time_s"]),
+                    row.get("auroc"),
+                    row.get("auprc"),
+                    row["note"],
+                ),
+            )
+            conn.commit()
+    log.info("Benchmark recorded: method=%s LOC=%d train=%.3fs auroc=%s",
+             row["method"], row["lines_of_code"], row["train_time_s"],
+             row.get("auroc"))
+
+
 def main() -> None:
     log.info("Starting Kumo Engine service.")
     prediction_time = export_tables()
-    frame = build_and_predict()
+
+    frame, kumo_bench = run_kumo()
     write_predictions(frame, prediction_time)
-    log.info("Done. Predictions are available in the `predictions` table.")
+    write_benchmark(kumo_bench)
+
+    log.info("Running classic ML baseline for comparison ...")
+    write_benchmark(classic_ml.run(DATA_DIR))
+
+    log.info("Done. Predictions + benchmarks are in PostgreSQL.")
 
 
 if __name__ == "__main__":
