@@ -11,6 +11,8 @@ RUN dotnet publish -c Release -o /app/publish --no-restore
 # --- runtime stage ---
 FROM mcr.microsoft.com/dotnet/runtime:11.0 AS final
 WORKDIR /app
-COPY --from=build /app/publish .
+COPY --chown=$APP_UID:$APP_UID --from=build /app/publish .
+
+USER $APP_UID
 
 ENTRYPOINT ["dotnet", "KumoExample.dll"]

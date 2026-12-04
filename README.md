@@ -72,7 +72,9 @@ this example self-contained.
 │   └── init.sql            # schema + deterministic dummy data (users, orders)
 ├── kumo/                   # Python service that runs Kumo Engine
 │   ├── Dockerfile
-│   ├── requirements.txt    # kumo-engine==1.2.0, psycopg, pandas
+│   ├── requirements.in     # direct, latest compatible dependencies
+│   ├── requirements.txt    # fully pinned transitive lock with SHA-256 hashes
+│   ├── wheels/             # verified wheels for source-only dependencies
 │   ├── main.py             # Kumo pipeline + benchmark writer
 │   └── classic_ml.py       # classic scikit-learn baseline (for comparison)
 ├── app/                    # .NET 11 console consumer
@@ -225,10 +227,8 @@ ORDER BY predicted_to_order DESC;
 ### The image is too big / build is slow
 
 That's PyTorch (a Kumo Engine dependency). The default Linux install pulls the
-CUDA torch wheel. For CPU-only hosts you can slim it down by uncommenting the
-`RUN pip install torch --index-url https://download.pytorch.org/whl/cpu` line in
-`kumo/Dockerfile` so torch resolves to the CPU wheel before `kumo-engine` is
-installed.
+CUDA-enabled Torch wheel, even though the demo can train on CPU. The image stays
+on the fully hash-pinned lock so builds cannot silently change dependency code.
 
 ### Training takes too long
 
@@ -242,6 +242,14 @@ Kumo changed the prediction frame column names. The quickstart output uses
 `ENTITY`, `TARGET_PRED`, `True_PROB`, `False_PROB`; `kumo/main.py` finds these
 case-insensitively. If a newer release renamed them, adjust `_col(...)` in
 `kumo/main.py` to match `result.frame`'s columns.
+
+### Updating Python dependencies
+
+Update `kumo/requirements.in`, then run the command documented at the top of
+that file to regenerate `kumo/requirements.txt`. The lock is generated on
+Python 3.11 because Kumo Engine 1.2.0 does not support the newer Python and
+pandas combinations. The checked-in wheels in `kumo/wheels/` let the Docker
+build remain wheel-only and avoid executing source-package build scripts.
 
 ### Postgres 18+ data directory
 

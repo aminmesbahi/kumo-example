@@ -6,16 +6,20 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# ---- Optional CPU-only build (smaller image, CPU hosts only) ----------------
-# The default `kumo-engine` install pulls the CUDA torch wheel on Linux x86-64
-# (~5-6 GB image). If you only ever run on CPU, uncomment the next line to
-# install a CPU-only torch first so the kumo-engine install keeps it:
-#RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
-# -----------------------------------------------------------------------------
-
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY wheels ./wheels
+RUN pip install --no-cache-dir \
+    --require-hashes \
+    --only-binary=:all: \
+    -r requirements.txt
 
-COPY main.py classic_ml.py .
+RUN groupadd --system app \
+    && useradd --system --gid app --home-dir /app app \
+    && mkdir -p /data /app/scratch \
+    && chown -R app:app /app /data
+
+COPY --chown=app:app main.py classic_ml.py ./
+
+USER app
 
 CMD ["python", "main.py"]

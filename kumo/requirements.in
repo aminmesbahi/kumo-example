@@ -1,0 +1,10 @@
+# Direct dependencies and source-only compatibility wheels. Regenerate the
+# hash-pinned lock from the repository root with:
+#   docker run --rm -v "$PWD/kumo":/app -w /app python:3.11-slim \
+#     sh -c "pip install -q pip-tools && pip-compile --allow-unsafe --generate-hashes -o requirements.txt requirements.in"
+kumo-engine==1.2.0
+psycopg[binary]==3.3.9
+pandas==2.3.3
+
+antlr4-python3-runtime @ file:///app/wheels/antlr4_python3_runtime-4.9.3-py3-none-any.whl#sha256=32d130ec6ba2a01f7a25816e2a0b9b2e323c5bd4279fe625bc208f4f565889db
+sqlalchemy @ file:///app/wheels/sqlalchemy-2.1.10-cp311-cp311-linux_x86_64.whl#sha256=55b9ff6065e9789687c8af72a6ee0b0e80c6b6a9c50f1a312d8403724cedea76
