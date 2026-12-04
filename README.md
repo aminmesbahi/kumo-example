@@ -6,6 +6,9 @@ with the data living in **PostgreSQL** and the results consumed by **.NET 11 app
 (a console report and a browser dashboard).
 
 ![](./demo.png)
+
+## Performance:
+![Banchmark](./benchmark.png)
 ## Stack
 
 - **.NET 11** (C# 15), console app + ASP.NET Core minimal-API dashboard, `Npgsql` 11
