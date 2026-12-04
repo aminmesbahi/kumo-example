@@ -16,9 +16,9 @@ RUN pip install --no-cache-dir \
 RUN groupadd --system app \
     && useradd --system --gid app --home-dir /app app \
     && mkdir -p /data /app/scratch \
-    && chown -R app:app /app /data
+    && chown -R app:app /data /app/scratch
 
-COPY --chown=app:app main.py classic_ml.py ./
+COPY main.py classic_ml.py ./
 
 USER app
 
