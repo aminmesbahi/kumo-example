@@ -178,13 +178,15 @@ same question, *"will the user order in the next 30 days?"*:
   last 7/30/90/365 days, spend, recency) plus a `GradientBoostingClassifier`
   (~100 lines).
 
+The evaluation cutoff is the latest order with a full prediction window still observable. Both models see orders through that cutoff and are scored against orders in the following window. The classic model learns from the preceding window. Kumo trains once on the historical snapshot for comparison, then again on the full export for current predictions. Benchmark timings cover the historical run. Predictions and both benchmark rows commit together.
+
 Both write their results to the `benchmarks` table; the dashboard charts them:
 
 | Metric | What it shows |
 | --- | --- |
 | Lines of code | Kumo is ~10× less code, no hand-written feature engineering. |
 | Prep / train / predict time | Wall-clock per phase. |
-| Test AUROC / AUPRC | Held-out accuracy of each model. |
+| Test AUROC / AUPRC | Both models score every demo user at the same historical cutoff. AUROC measures ranking and AUPRC is computed as average precision. |
 
 > **Honest reading:** on this 1,000-user toy dataset the classic model is
 > *faster* wall-clock (ms vs tens of seconds) and can edge out the GNN on AUC —

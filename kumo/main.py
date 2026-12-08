@@ -13,6 +13,7 @@ Exits 0 on success and non-zero on failure so `docker compose` can gate the
 .NET consumer on `service_completed_successfully`.
 """
 
+from tempfile import TemporaryDirectory
 import logging
 import os
 import sys
@@ -109,13 +110,13 @@ def export_tables() -> str:
     return str(anchor)
 
 
-def run_kumo() -> tuple[pd.DataFrame, dict]:
+def run_kumo(data_dir, scratch_dir) -> tuple[pd.DataFrame, dict]:
     """Train the GNN, time each phase, and return (prediction frame, benchmark)."""
-    SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
-    configure(scratch_dir=str(SCRATCH_DIR))
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    configure(scratch_dir=str(scratch_dir))
 
     t0 = time.perf_counter()
-    files = FileConnector(root_dir=str(DATA_DIR))
+    files = FileConnector(root_dir=str(data_dir))
 
     users = Table.from_source_table(
         files["users"],
@@ -135,7 +136,7 @@ def run_kumo() -> tuple[pd.DataFrame, dict]:
     )
     snapshot = graph.snapshot()
     prep_s = time.perf_counter() - t0
-    log.info("Graph snapshot ready (scratch: %s)", SCRATCH_DIR)
+    log.info("Graph snapshot ready (scratch: %s)", scratch_dir)
 
     query = PredictiveQuery(
         graph,
@@ -160,25 +161,15 @@ def run_kumo() -> tuple[pd.DataFrame, dict]:
     predict_s = time.perf_counter() - t0
     log.info("Kumo predicted %d rows.", result.num_rows)
 
-    metrics = training_result.metrics
     bench = {
         "method": "kumo",
         "lines_of_code": KUMO_LOC,
         "prep_time_s": prep_s,
         "train_time_s": train_s,
         "predict_time_s": predict_s,
-        "auroc": _metric(metrics, "test_auroc"),
-        "auprc": _metric(metrics, "test_auprc"),
         "note": "Kumo Engine temporal GNN, features + point-in-time sampling derived automatically",
     }
     return result.frame, bench
-
-
-def _metric(metrics, key):
-    """Read a metric from either a dict or an attribute object."""
-    if isinstance(metrics, dict):
-        return metrics.get(key)
-    return getattr(metrics, key, None)
 
 
 def _col(frame: pd.DataFrame, *candidates: str) -> str:
@@ -195,7 +186,7 @@ def _as_bool(value) -> bool:
     return bool(value)
 
 
-def write_predictions(frame: pd.DataFrame, prediction_time: str) -> None:
+def write_predictions(cur, frame: pd.DataFrame, prediction_time: str) -> None:
     """Persist the prediction frame to the `predictions` table."""
     entity = _col(frame, "ENTITY")
     target = _col(frame, "TARGET_PRED")
@@ -213,74 +204,90 @@ def write_predictions(frame: pd.DataFrame, prediction_time: str) -> None:
         for _, row in frame.iterrows()
     ]
 
-    with psycopg.connect(pg_dsn()) as conn:
-        with conn.cursor() as cur:
-            cur.executemany(
-                """
-                INSERT INTO predictions
-                    (user_id, target_pred, true_prob, false_prob, prediction_time)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    target_pred     = EXCLUDED.target_pred,
-                    true_prob       = EXCLUDED.true_prob,
-                    false_prob      = EXCLUDED.false_prob,
-                    prediction_time = EXCLUDED.prediction_time,
-                    created_at      = now()
-                """,
-                records,
-            )
-            conn.commit()
-
-    log.info("Wrote %d predictions to PostgreSQL.", len(records))
+    cur.executemany(
+        """
+        INSERT INTO predictions
+            (user_id, target_pred, true_prob, false_prob, prediction_time)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (user_id) DO UPDATE SET
+            target_pred     = EXCLUDED.target_pred,
+            true_prob       = EXCLUDED.true_prob,
+            false_prob      = EXCLUDED.false_prob,
+            prediction_time = EXCLUDED.prediction_time,
+            created_at      = now()
+        """,
+        records,
+    )
 
 
-def write_benchmark(row: dict) -> None:
+def write_benchmark(cur, row: dict) -> None:
     """Upsert one comparison row into the `benchmarks` table."""
-    with psycopg.connect(pg_dsn()) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO benchmarks
-                    (method, lines_of_code, prep_time_s, train_time_s,
-                     predict_time_s, auroc, auprc, note)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (method) DO UPDATE SET
-                    lines_of_code  = EXCLUDED.lines_of_code,
-                    prep_time_s    = EXCLUDED.prep_time_s,
-                    train_time_s   = EXCLUDED.train_time_s,
-                    predict_time_s = EXCLUDED.predict_time_s,
-                    auroc          = EXCLUDED.auroc,
-                    auprc          = EXCLUDED.auprc,
-                    note           = EXCLUDED.note,
-                    updated_at     = now()
-                """,
-                (
-                    row["method"],
-                    int(row["lines_of_code"]),
-                    float(row["prep_time_s"]),
-                    float(row["train_time_s"]),
-                    float(row["predict_time_s"]),
-                    row.get("auroc"),
-                    row.get("auprc"),
-                    row["note"],
-                ),
-            )
-            conn.commit()
-    log.info("Benchmark recorded: method=%s LOC=%d train=%.3fs auroc=%s",
-             row["method"], row["lines_of_code"], row["train_time_s"],
-             row.get("auroc"))
+    cur.execute(
+        """
+        INSERT INTO benchmarks
+            (method, lines_of_code, prep_time_s, train_time_s,
+             predict_time_s, auroc, auprc, note)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (method) DO UPDATE SET
+            lines_of_code  = EXCLUDED.lines_of_code,
+            prep_time_s    = EXCLUDED.prep_time_s,
+            train_time_s   = EXCLUDED.train_time_s,
+            predict_time_s = EXCLUDED.predict_time_s,
+            auroc          = EXCLUDED.auroc,
+            auprc          = EXCLUDED.auprc,
+            note           = EXCLUDED.note,
+            updated_at     = now()
+        """,
+        (
+            row["method"],
+            int(row["lines_of_code"]),
+            float(row["prep_time_s"]),
+            float(row["train_time_s"]),
+            float(row["predict_time_s"]),
+            row.get("auroc"),
+            row.get("auprc"),
+            row["note"],
+        ),
+    )
+
+
+def publish(frame, prediction_time, kumo_bench, classic_bench):
+    with psycopg.connect(pg_dsn()) as conn, conn.cursor() as cur:
+        write_predictions(cur, frame, prediction_time)
+        write_benchmark(cur, kumo_bench)
+        write_benchmark(cur, classic_bench)
 
 
 def main() -> None:
     log.info("Starting Kumo Engine service.")
     prediction_time = export_tables()
 
-    frame, kumo_bench = run_kumo()
-    write_predictions(frame, prediction_time)
-    write_benchmark(kumo_bench)
+    users = pd.read_csv(DATA_DIR / "users.csv")
+    orders = pd.read_csv(DATA_DIR / "orders.csv", parse_dates=["order_time"])
+    window = pd.Timedelta(days=PREDICT_WINDOW_DAYS)
+    if window <= pd.Timedelta(0):
+        raise ValueError("PREDICT_WINDOW_DAYS must be positive")
+    latest = orders["order_time"].max()
+    history = orders[orders["order_time"] <= latest - window]
+    if history.empty:
+        raise ValueError("Insufficient order history for a complete evaluation window")
+    # Kumo anchors inference at the latest timestamp in its snapshot.
+    anchor = history["order_time"].max()
+    labels = classic_ml.labels_at(users, orders, anchor, window)
+    with TemporaryDirectory() as temp:
+        data = Path(temp) / "data"
+        data.mkdir()
+        users.to_csv(data / "users.csv", index=False)
+        history.to_csv(data / "orders.csv", index=False)
+        held_out, kumo_bench = run_kumo(data, Path(temp) / "scratch")
+    probabilities = held_out.set_index(_col(held_out, "ENTITY"))[_col(held_out, "TRUE_PROB")]
+    probabilities.index = pd.to_numeric(probabilities.index)
+    classic_ml.score(kumo_bench, labels, probabilities, anchor, window)
+    classic_bench = classic_ml.run(users, history, anchor, window, labels)
 
-    log.info("Running classic ML baseline for comparison ...")
-    write_benchmark(classic_ml.run(DATA_DIR))
+    # Refit on all observations for the forward-looking dashboard predictions.
+    frame, _ = run_kumo(DATA_DIR, SCRATCH_DIR)
+    publish(frame, prediction_time, kumo_bench, classic_bench)
 
     log.info("Done. Predictions + benchmarks are in PostgreSQL.")
 
